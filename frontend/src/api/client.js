@@ -2,7 +2,7 @@ import axios from 'axios'
 
 const apiClient = axios.create({
   baseURL: '/api',
-  timeout: 30000,
+  timeout: 120000,  // 120 秒超时
   headers: {
     'Content-Type': 'application/json'
   }

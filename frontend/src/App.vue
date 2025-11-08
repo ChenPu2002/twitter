@@ -158,20 +158,13 @@ export default {
       scrollToBottom()
 
       try {
-        const cardResponse = await api.getDataCard(userMessage)
+        // 使用新的智能助手接口，一次调用即可获得卡片和文字回复
+        const response = await api.getDataCard(userMessage)
         
-        const chatMessages = messages.value.map(msg => ({
-          role: msg.role,
-          content: msg.content
-        }))
-        
-        const response = await api.chat(chatMessages)
-        const assistantMessage = response.choices[0].message.content
-
         messages.value.push({
           role: 'assistant',
-          content: assistantMessage,
-          cards: cardResponse.cards || []
+          content: response.text_response || '已为你展示相关数据。',
+          cards: response.cards || []
         })
       } catch (error) {
         console.error('Error:', error)

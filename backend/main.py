@@ -278,105 +278,138 @@ async def get_topics_distribution():
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/api/smart-data-card")
-async def smart_data_card(request: DataCardRequest):
+@app.post("/api/smart-assistant")
+async def smart_assistant(request: DataCardRequest):
     """
-    使用 Claude Agent SDK 智能判断应该展示哪些数据卡片
-    根据用户的查询和可用的 API 端点智能推荐
+    智能助手接口 - 使用 Claude Agent SDK
+    可以：
+    1. 智能推荐数据卡片
+    2. 提供文字回复
+    3. 访问代码仓库回答问题
+    4. 自动决定返回内容类型
     """
     try:
-        # 定义可用的数据卡片类型和对应的 API 端点
-        available_endpoints = """
-可用的数据端点和卡片类型：
-
-1. **统计概览卡片** (stats)
-   - 端点：GET /api/stats
-   - 展示：总推文数、主题数、聚类数、情感分布等整体统计信息
-   - 适用查询：概览、统计、总体数据、summary、overview 等
-
-2. **词云卡片** (wordcloud)
-   - 端点：GET /api/wordcloud/{sentiment_type}
-   - 参数：sentiment_type 可以是 "overall"、"positive"、"negative"、"neutral"
-   - 展示：不同情感类型的高频词汇云图
-   - 适用查询：词云、关键词、word cloud、正面词汇、负面词汇等
-
-3. **聚类分析卡片** (cluster)
-   - 端点：GET /api/clusters
-   - 展示：5个聚类的详细信息（词汇、描述、数量、占比）
-   - 适用查询：聚类、cluster、分组、类别分析等
-   - 可以指定具体聚类ID：{"type": "cluster", "id": 0-4}
-
-4. **主题分析卡片** (topic)
-   - 端点：GET /api/topics
-   - 展示：LDA主题分析结果（5个主题的关键词和解释）
-   - 适用查询：主题、topic、LDA、主题建模等
-   - 可以指定具体主题ID：{"type": "topic", "id": 0-4}
-
-5. **情感分布饼图** (sentiment_pie)
-   - 端点：GET /api/sentiment/distribution
-   - 展示：情感分布的饼图
-   - 适用查询：情感分布、sentiment distribution、饼图、pie chart 等
-
-6. **主题分布柱状图** (topics_bar)
-   - 端点：GET /api/topics/distribution
-   - 展示：Top 10 主题的分布柱状图
-   - 适用查询：主题分布、柱状图、bar chart、热门主题等
-
-返回格式要求：
-你必须返回一个 JSON 对象，格式为：
-{
-    "cards": [
-        {"type": "stats"},
-        {"type": "wordcloud", "sentiment": "positive"},
-        {"type": "cluster", "id": 0},
-        {"type": "topic", "id": 1},
-        {"type": "sentiment_pie"},
-        {"type": "topics_bar"}
-    ]
-}
-
-用户查询："""
-        
         user_query = request.query
         
-        # 构建完整的 prompt
-        prompt = f"""{available_endpoints}
-"{user_query}"
+        # 构建系统提示
+        system_prompt = """你是一个智能的 Twitter 数据分析助手。你可以：
 
-请根据用户的查询，智能判断应该推荐哪些数据卡片。返回一个 JSON 对象，只包含 cards 数组。
-不要添加任何解释，只返回纯 JSON 格式的结果。"""
+1. **推荐数据可视化卡片**：当用户想看数据时，推荐合适的可视化卡片
+2. **回答问题**：用自然语言回答用户关于数据分析或代码的问题
+3. **访问代码仓库**：你可以使用工具读取项目文件来回答代码相关问题
+
+**数据分析背景：**
+- 总推文数：73,996
+- 情感分布：负面 30.5%，正面 28.2%，中性 24.8%，无关 17.6%
+- 5个聚类：游戏内容(10%)、强生相关(1.9%)、期待情绪(3%)、正面体验(3.8%)、一般社交(72.4%)
+- 5个LDA主题：游戏平台、流媒体娱乐、公司产品、科技公司、多人游戏
+
+**可用的数据卡片类型：**
+1. stats - 统计概览
+2. wordcloud - 词云（可指定情感：overall/positive/negative/neutral）
+3. cluster - 聚类分析（可指定 id: 0-4）
+4. topic - 主题分析（可指定 id: 0-4）
+5. sentiment_pie - 情感分布饼图
+6. topics_bar - 主题分布柱状图
+
+**项目代码结构：**
+- backend/main.py - FastAPI 后端
+- frontend/src/ - Vue.js 前端
+- data/twitter_training.csv - 数据集
+- analyze.py - 数据分析脚本
+
+**你的回复格式：**
+直接用自然语言回答，如果需要推荐卡片，在回复中明确说明。例如：
+- "我为你展示统计概览。" (会自动生成 stats 卡片)
+- "让我展示正面情感的词云" (会自动生成 wordcloud positive 卡片)
+- "这个项目使用 FastAPI 作为后端框架..." (纯文字回复)
+- "我展示聚类2的分析，这个聚类主要包含..." (生成 cluster 2 卡片并解释)
+
+不要使用 JSON 格式，直接自然对话即可。"""
+
+        full_prompt = f"""{system_prompt}
+
+用户提问：{user_query}
+
+请回答用户的问题。如果需要展示数据，在你的回复中自然地提及要展示的卡片。"""
         
-        logger.info(f"Processing smart data card request: {user_query}")
+        logger.info(f"Processing smart assistant request: {user_query}")
         
-        # 使用 Claude Agent SDK 执行任务
+        # 使用 Claude Agent SDK，提供文件读取工具
         result = await claude_service.execute_task(
-            task_description=prompt,
+            task_description=full_prompt,
+            tools=["read_file", "list_dir"],  # 提供文件访问工具
             model="sonnet"
         )
         
-        response_text = result.get("result", "")
+        response_text = result.get("result", "").strip()
         logger.info(f"Claude response: {response_text}")
         
-        # 解析 JSON 响应
-        # 尝试提取 JSON 对象
-        import re
-        json_match = re.search(r'\{[\s\S]*"cards"[\s\S]*\}', response_text)
-        if json_match:
-            json_str = json_match.group(0)
-            cards_data = json.loads(json_str)
-            return cards_data
-        else:
-            # 如果没有找到 JSON，返回默认的统计卡片
-            logger.warning("Could not parse JSON from Claude response, returning default stats card")
-            return {"cards": [{"type": "stats"}]}
+        # 智能解析 Claude 的回复，提取卡片推荐和文字回复
+        cards = []
+        text_response = response_text
+        
+        # 检测回复中提到的卡片类型
+        response_lower = response_text.lower()
+        
+        # 检测统计概览
+        if any(keyword in response_lower for keyword in ['统计', 'stats', '概览', 'overview', '总体']):
+            cards.append({"type": "stats"})
+        
+        # 检测词云
+        if any(keyword in response_lower for keyword in ['词云', 'wordcloud', '关键词', '高频词']):
+            sentiment = "overall"
+            if '正面' in response_lower or 'positive' in response_lower:
+                sentiment = "positive"
+            elif '负面' in response_lower or 'negative' in response_lower:
+                sentiment = "negative"
+            elif '中性' in response_lower or 'neutral' in response_lower:
+                sentiment = "neutral"
+            cards.append({"type": "wordcloud", "sentiment": sentiment})
+        
+        # 检测聚类
+        if '聚类' in response_lower or 'cluster' in response_lower:
+            # import re
+            # cluster_match = re.search(r'聚类\s*(\d)|cluster\s*(\d)', response_lower)
+            # if cluster_match:
+            #     cluster_id = int(cluster_match.group(1) or cluster_match.group(2))
+            #     cards.append({"type": "cluster", "id": cluster_id})
+            # else:
+            cards.append({"type": "cluster"})
+        
+        # 检测主题
+        if ('主题' in response_lower or 'topic' in response_lower) and '聚类' not in response_lower:
+            import re
+            topic_match = re.search(r'主题\s*(\d)|topic\s*(\d)', response_lower)
+            if topic_match:
+                topic_id = int(topic_match.group(1) or topic_match.group(2))
+                cards.append({"type": "topic", "id": topic_id})
+            else:
+                cards.append({"type": "topic"})
+        
+        # 检测情感分布
+        if '情感分布' in response_lower or 'sentiment distribution' in response_lower or '饼图' in response_lower:
+            cards.append({"type": "sentiment_pie"})
+        
+        # 检测主题分布柱状图
+        if '主题分布' in response_lower or 'topics distribution' in response_lower or '柱状图' in response_lower or 'bar chart' in response_lower:
+            cards.append({"type": "topics_bar"})
+        
+        # 返回结果
+        return {
+            "cards": cards,
+            "text_response": text_response if text_response else None
+        }
             
-    except json.JSONDecodeError as e:
-        logger.error(f"JSON decode error: {str(e)}")
-        # 返回默认的统计卡片
-        return {"cards": [{"type": "stats"}]}
     except Exception as e:
-        logger.error(f"Error in smart_data_card: {str(e)}", exc_info=True)
+        logger.error(f"Error in smart_assistant: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
+
+# 保留旧接口以兼容性
+@app.post("/api/smart-data-card")
+async def smart_data_card(request: DataCardRequest):
+    """旧接口，重定向到新的智能助手"""
+    return await smart_assistant(request)
 
 @app.post("/api/chat")
 async def chat(request: ChatRequest):
@@ -403,7 +436,7 @@ async def chat(request: ChatRequest):
         if not api_key:
             raise HTTPException(status_code=500, detail="OPENROUTER_API_KEY not configured")
         
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(timeout=120.0) as client:
             response = await client.post(
                 "https://openrouter.ai/api/v1/chat/completions",
                 headers={
@@ -417,8 +450,7 @@ async def chat(request: ChatRequest):
                     "messages": messages,
                     "temperature": request.temperature,
                     "max_tokens": request.max_tokens
-                },
-                timeout=30.0
+                }
             )
             
             if response.status_code != 200:
