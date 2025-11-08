@@ -1,0 +1,49 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Dependency directories
+node_modules/
+jspm_packages/
+
+# Production build
+dist/
+build/
+.out/
+out/
+
+# Env files
+.env
+.env.*.local
+
+# System files
+.DS_Store
+Thumbs.db
+
+# IDE files
+.vscode/
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+
+# Others
+coverage/
+*.local
+# Optional: static asset caches (Vite, Next, etc.)
+.cache/
+.next/
+.nuxt/
+.svelte-kit/
+# Optional: misc
+*.tgz
+
+# OS generated files #
+ehthumbs.db
+Icon?
+Desktop.ini
+# End of OS files
