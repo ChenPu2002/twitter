@@ -47,3 +47,5 @@ ehthumbs.db
 Icon?
 Desktop.ini
 # End of OS files
+
+backend/__pycache__/

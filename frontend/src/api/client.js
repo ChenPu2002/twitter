@@ -49,7 +49,7 @@ export const api = {
   },
 
   async getDataCard(query) {
-    const response = await apiClient.post('/data-card', { query })
+    const response = await apiClient.post('/smart-data-card', { query })
     return response.data
   }
 }
