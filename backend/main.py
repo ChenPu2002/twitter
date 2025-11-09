@@ -9,6 +9,9 @@ from dotenv import load_dotenv
 import httpx
 import json
 import logging
+import asyncio
+import uuid
+import re
 from claude_agent_sdk import query, ClaudeAgentOptions
 
 load_dotenv()
@@ -33,38 +36,78 @@ def get_db_connection():
         database=os.getenv("DATABASE_NAME", "twitter_db")
     )
 
+class TaskQueue:
+    """任务队列管理器"""
+    def __init__(self):
+        self.tasks: Dict[str, asyncio.Task] = {}
+        self.cancelled_tasks: set = set()
+    
+    def add_task(self, task_id: str, task: asyncio.Task):
+        """添加任务到队列"""
+        self.tasks[task_id] = task
+    
+    def cancel_task(self, task_id: str) -> bool:
+        """取消指定任务"""
+        if task_id in self.tasks:
+            self.cancelled_tasks.add(task_id)
+            task = self.tasks[task_id]
+            if not task.done():
+                task.cancel()
+            return True
+        return False
+    
+    def is_cancelled(self, task_id: str) -> bool:
+        """检查任务是否被取消"""
+        return task_id in self.cancelled_tasks
+    
+    def cleanup_task(self, task_id: str):
+        """清理已完成的任务"""
+        if task_id in self.tasks:
+            del self.tasks[task_id]
+        if task_id in self.cancelled_tasks:
+            self.cancelled_tasks.remove(task_id)
+
 class ClaudeAgentService:
-    """Claude Agent SDK 服务类"""
+    """Claude Agent SDK Service"""
+    
+    def __init__(self):
+        self.task_queue = TaskQueue()
     
     async def execute_task(
         self,
         task_description: str,
+        task_id: Optional[str] = None,
         tools: Optional[List[str]] = None,
         **kwargs
     ) -> Dict[str, Any]:
         """
-        执行复杂任务（可以使用工具）
+        Execute complex tasks (with tool usage)
         Args:
-            task_description: 任务描述
-            tools: 可用工具列表
-            **kwargs: 其他参数
+            task_description: Task description
+            task_id: Unique task ID for cancellation support
+            tools: Available tools list
+            **kwargs: Other parameters
         Returns:
-            任务执行结果
+            Task execution result
         """
         try:
-            # 构建选项，只在有工具时才传递 allowed_tools
+            # Build options
             options_dict = {"model": kwargs.get("model", "sonnet")}
             if tools:
                 options_dict["allowed_tools"] = tools
-                # 自动接受文件编辑操作
                 options_dict["permission_mode"] = "bypassPermissions" 
             
             options = ClaudeAgentOptions(**options_dict)
-            logger.info(f"Executing task with allowed_tools: {tools}")
-            # 使用 query 执行任务，遍历所有消息
+            logger.info(f"Executing task {task_id} with allowed_tools: {tools}")
+            
             response_text = ""
             async for message in query(prompt=task_description, options=options):
-                # 处理消息
+                # Check if task is cancelled
+                if task_id and self.task_queue.is_cancelled(task_id):
+                    logger.info(f"Task {task_id} was cancelled")
+                    raise asyncio.CancelledError("Task cancelled by user")
+                
+                # Process message
                 if hasattr(message, 'content'):
                     if isinstance(message.content, str):
                         response_text += message.content
@@ -72,14 +115,21 @@ class ClaudeAgentService:
                         for block in message.content:
                             if hasattr(block, 'text'):
                                 response_text += block.text
+            
             return {
                 "result": response_text.strip(),
                 "model": "claude-agent-sdk",
                 "tools_used": tools if tools else [],
             }
+        except asyncio.CancelledError:
+            logger.info(f"Task {task_id} cancelled")
+            raise
         except Exception as e:
             logger.error(f"Error executing task: {str(e)}", exc_info=True)
             raise
+        finally:
+            if task_id:
+                self.task_queue.cleanup_task(task_id)
 
 # 初始化 Claude Agent Service
 claude_service = ClaudeAgentService()
@@ -95,6 +145,7 @@ class ChatRequest(BaseModel):
 
 class DataCardRequest(BaseModel):
     query: str
+    task_id: Optional[str] = None
 
 @app.get("/")
 async def root():
@@ -278,128 +329,152 @@ async def get_topics_distribution():
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
+def extract_card_recommendations(text: str) -> List[Dict[str, Any]]:
+    """
+    Extract card recommendations from response text using fixed format
+    Format: [CARD:type:param1=value1:param2=value2]
+    Examples:
+    - [CARD:stats]
+    - [CARD:wordcloud:sentiment=positive]
+    - [CARD:cluster:id=2]
+    - [CARD:topic:id=0]
+    - [CARD:sentiment_pie]
+    - [CARD:topics_bar]
+    """
+    cards = []
+    # Match pattern [CARD:type:param1=value1:param2=value2]
+    pattern = r'\[CARD:([^\]]+)\]'
+    matches = re.findall(pattern, text)
+    
+    for match in matches:
+        parts = match.split(':')
+        card_type = parts[0]
+        card_data = {"type": card_type}
+        
+        # Parse parameters
+        for i in range(1, len(parts)):
+            if '=' in parts[i]:
+                key, value = parts[i].split('=', 1)
+                # Try to convert to int if possible
+                try:
+                    card_data[key] = int(value)
+                except ValueError:
+                    card_data[key] = value
+        
+        cards.append(card_data)
+    
+    return cards
+
+def remove_card_tags(text: str) -> str:
+    """Remove card recommendation tags from response text"""
+    return re.sub(r'\[CARD:[^\]]+\]', '', text).strip()
+
 @app.post("/api/smart-assistant")
 async def smart_assistant(request: DataCardRequest):
     """
-    智能助手接口 - 使用 Claude Agent SDK
-    可以：
-    1. 智能推荐数据卡片
-    2. 提供文字回复
-    3. 访问代码仓库回答问题
-    4. 自动决定返回内容类型
+    Smart Assistant API - Using Claude Agent SDK
+    Features:
+    1. Smart data card recommendations
+    2. Natural language responses
+    3. Code repository access
+    4. Support task cancellation
     """
     try:
         user_query = request.query
+        task_id = request.task_id or str(uuid.uuid4())
         
-        # 构建系统提示
-        system_prompt = """你是一个智能的 Twitter 数据分析助手。你可以：
+        # Build system prompt in English
+        system_prompt = """You are an intelligent Twitter Data Analysis Assistant. You can:
 
-1. **推荐数据可视化卡片**：当用户想看数据时，推荐合适的可视化卡片
-2. **回答问题**：用自然语言回答用户关于数据分析或代码的问题
-3. **访问代码仓库**：你可以使用工具读取项目文件来回答代码相关问题
+1. **Recommend data visualization cards**: Suggest appropriate visualizations when users want to see data
+2. **Answer questions**: Provide natural language answers about data analysis or code
+3. **Access code repository**: Use tools to read project files for code-related questions
 
-**数据分析背景：**
-- 总推文数：73,996
-- 情感分布：负面 30.5%，正面 28.2%，中性 24.8%，无关 17.6%
-- 5个聚类：游戏内容(10%)、强生相关(1.9%)、期待情绪(3%)、正面体验(3.8%)、一般社交(72.4%)
-- 5个LDA主题：游戏平台、流媒体娱乐、公司产品、科技公司、多人游戏
+**Data Analysis Context:**
+- Total Tweets: 73,996
+- Sentiment Distribution: Negative 30.5%, Positive 28.2%, Neutral 24.8%, Irrelevant 17.6%
+- 5 Clusters: Gaming content(10%), Johnson & Johnson(1.9%), Anticipation(3%), Positive experiences(3.8%), General social(72.4%)
+- 5 LDA Topics: Gaming platforms, Streaming and entertainment, Company/product mentions, Tech companies, Multiplayer games
 
-**可用的数据卡片类型：**
-1. stats - 统计概览
-2. wordcloud - 词云（可指定情感：overall/positive/negative/neutral）
-3. cluster - 聚类分析（可指定 id: 0-4）
-4. topic - 主题分析（可指定 id: 0-4）
-5. sentiment_pie - 情感分布饼图
-6. topics_bar - 主题分布柱状图
+**Available Data Card Types:**
+1. stats - Statistical overview
+2. wordcloud - Word cloud (optional sentiment: overall/positive/negative/neutral)
+3. cluster - Cluster analysis (optional id: 0-4)
+4. topic - Topic analysis (optional id: 0-4)
+5. sentiment_pie - Sentiment distribution pie chart
+6. topics_bar - Topics distribution bar chart
 
-**项目代码结构：**
-- backend/main.py - FastAPI 后端
-- frontend/src/ - Vue.js 前端
-- data/twitter_training.csv - 数据集
-- analyze.py - 数据分析脚本
+**Project Code Structure:**
+- backend/main.py - FastAPI backend
+- frontend/src/ - Vue.js frontend
+- data/twitter_training.csv - Dataset
+- analyze.py - Data analysis script
 
-**你的回复格式：**
-直接用自然语言回答，如果需要推荐卡片，在回复中明确说明。例如：
-- "我为你展示统计概览。" (会自动生成 stats 卡片)
-- "让我展示正面情感的词云" (会自动生成 wordcloud positive 卡片)
-- "这个项目使用 FastAPI 作为后端框架..." (纯文字回复)
-- "我展示聚类2的分析，这个聚类主要包含..." (生成 cluster 2 卡片并解释)
+**Response Format:**
+When recommending cards, use this EXACT format within your response:
+[CARD:type:param1=value1:param2=value2]
 
-不要使用 JSON 格式，直接自然对话即可。"""
+Examples:
+- "Here is the statistical overview [CARD:stats] showing all metrics."
+- "Let me show you the positive sentiment word cloud [CARD:wordcloud:sentiment=positive]"
+- "Here's cluster 2 analysis [CARD:cluster:id=2] which contains anticipation emotions."
+- "I'll display topic 0 [CARD:topic:id=0] about gaming platforms."
+- "Here's the sentiment distribution [CARD:sentiment_pie]"
+- "And the topics bar chart [CARD:topics_bar]"
+
+For text-only responses, just write naturally without card tags. You can use Markdown formatting for better readability (bold, italic, lists, code blocks, etc.).
+
+IMPORTANT: 
+- Use English only in your responses
+- Place card tags at appropriate positions in your response
+- Support Markdown formatting in your text responses"""
 
         full_prompt = f"""{system_prompt}
 
-用户提问：{user_query}
+User Question: {user_query}
 
-请回答用户的问题。如果需要展示数据，在你的回复中自然地提及要展示的卡片。"""
+Please answer the user's question. If you need to show data, include card recommendations using the [CARD:...] format."""
         
-        logger.info(f"Processing smart assistant request: {user_query}")
+        logger.info(f"Processing smart assistant request: {user_query} (task_id: {task_id})")
         
-        # 使用 Claude Agent SDK，提供文件读取工具
-        result = await claude_service.execute_task(
-            task_description=full_prompt,
-            tools=["read_file", "list_dir"],  # 提供文件访问工具
-            model="sonnet"
-        )
+        # Create async task for Claude Agent SDK
+        async def execute_claude_task():
+            return await claude_service.execute_task(
+                task_description=full_prompt,
+                task_id=task_id,
+                tools=["read_file", "list_dir"],
+                model="sonnet"
+            )
         
-        response_text = result.get("result", "").strip()
-        logger.info(f"Claude response: {response_text}")
+        # Create and register task
+        task = asyncio.create_task(execute_claude_task())
+        claude_service.task_queue.add_task(task_id, task)
         
-        # 智能解析 Claude 的回复，提取卡片推荐和文字回复
-        cards = []
-        text_response = response_text
-        
-        # 检测回复中提到的卡片类型
-        response_lower = response_text.lower()
-        
-        # 检测统计概览
-        if any(keyword in response_lower for keyword in ['统计', 'stats', '概览', 'overview', '总体']):
-            cards.append({"type": "stats"})
-        
-        # 检测词云
-        if any(keyword in response_lower for keyword in ['词云', 'wordcloud', '关键词', '高频词']):
-            sentiment = "overall"
-            if '正面' in response_lower or 'positive' in response_lower:
-                sentiment = "positive"
-            elif '负面' in response_lower or 'negative' in response_lower:
-                sentiment = "negative"
-            elif '中性' in response_lower or 'neutral' in response_lower:
-                sentiment = "neutral"
-            cards.append({"type": "wordcloud", "sentiment": sentiment})
-        
-        # 检测聚类
-        if '聚类' in response_lower or 'cluster' in response_lower:
-            # import re
-            # cluster_match = re.search(r'聚类\s*(\d)|cluster\s*(\d)', response_lower)
-            # if cluster_match:
-            #     cluster_id = int(cluster_match.group(1) or cluster_match.group(2))
-            #     cards.append({"type": "cluster", "id": cluster_id})
-            # else:
-            cards.append({"type": "cluster"})
-        
-        # 检测主题
-        if ('主题' in response_lower or 'topic' in response_lower) and '聚类' not in response_lower:
-            import re
-            topic_match = re.search(r'主题\s*(\d)|topic\s*(\d)', response_lower)
-            if topic_match:
-                topic_id = int(topic_match.group(1) or topic_match.group(2))
-                cards.append({"type": "topic", "id": topic_id})
-            else:
-                cards.append({"type": "topic"})
-        
-        # 检测情感分布
-        if '情感分布' in response_lower or 'sentiment distribution' in response_lower or '饼图' in response_lower:
-            cards.append({"type": "sentiment_pie"})
-        
-        # 检测主题分布柱状图
-        if '主题分布' in response_lower or 'topics distribution' in response_lower or '柱状图' in response_lower or 'bar chart' in response_lower:
-            cards.append({"type": "topics_bar"})
-        
-        # 返回结果
-        return {
-            "cards": cards,
-            "text_response": text_response if text_response else None
-        }
+        try:
+            result = await task
+            response_text = result.get("result", "").strip()
+            logger.info(f"Claude response: {response_text}")
+            
+            # Extract card recommendations using fixed format
+            cards = extract_card_recommendations(response_text)
+            
+            # Remove card tags from text response
+            text_response = remove_card_tags(response_text)
+            
+            # Return result
+            return {
+                "task_id": task_id,
+                "cards": cards,
+                "text_response": text_response if text_response else None
+            }
+        except asyncio.CancelledError:
+            logger.info(f"Task {task_id} was cancelled by user")
+            return {
+                "task_id": task_id,
+                "cards": [],
+                "text_response": "Task cancelled by user.",
+                "cancelled": True
+            }
             
     except Exception as e:
         logger.error(f"Error in smart_assistant: {str(e)}", exc_info=True)
@@ -410,6 +485,19 @@ async def smart_assistant(request: DataCardRequest):
 async def smart_data_card(request: DataCardRequest):
     """旧接口，重定向到新的智能助手"""
     return await smart_assistant(request)
+
+@app.post("/api/cancel-task/{task_id}")
+async def cancel_task(task_id: str):
+    """Cancel a running task"""
+    try:
+        success = claude_service.task_queue.cancel_task(task_id)
+        if success:
+            return {"success": True, "message": f"Task {task_id} cancelled"}
+        else:
+            return {"success": False, "message": f"Task {task_id} not found or already completed"}
+    except Exception as e:
+        logger.error(f"Error cancelling task: {str(e)}", exc_info=True)
+        raise HTTPException(status_code=500, detail=str(e))
 
 @app.post("/api/chat")
 async def chat(request: ChatRequest):

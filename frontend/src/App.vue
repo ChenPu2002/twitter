@@ -71,8 +71,20 @@
               ref="chatInput"
               :disabled="loading"
             ></textarea>
-            <button @click="sendMessage" class="send-button" :disabled="loading || !userInput.trim()">
+            <button 
+              v-if="!loading"
+              @click="sendMessage" 
+              class="send-button" 
+              :disabled="!userInput.trim()"
+            >
               Send
+            </button>
+            <button 
+              v-else
+              @click="stopGeneration" 
+              class="stop-button"
+            >
+              Stop
             </button>
           </div>
         </div>
@@ -90,6 +102,14 @@ import TopicCard from './components/TopicCard.vue'
 import WordCloudCard from './components/WordCloudCard.vue'
 import SentimentPieCard from './components/SentimentPieCard.vue'
 import TopicsBarCard from './components/TopicsBarCard.vue'
+import MarkdownIt from 'markdown-it'
+
+const md = new MarkdownIt({
+  html: true,
+  linkify: true,
+  typographer: true,
+  breaks: true
+})
 
 export default {
   name: 'App',
@@ -105,11 +125,13 @@ export default {
     const userInput = ref('')
     const messages = ref([])
     const loading = ref(false)
+    const currentTaskId = ref(null)
     const chatMessages = ref(null)
     const chatInput = ref(null)
 
     const formatMessage = (content) => {
-      return content.replace(/\n/g, '<br>')
+      // Render markdown to HTML
+      return md.render(content || '')
     }
 
     const getCardComponent = (type) => {
@@ -147,6 +169,24 @@ export default {
       sendMessage()
     }
 
+    const stopGeneration = async () => {
+      if (!currentTaskId.value) return
+      
+      try {
+        await api.cancelTask(currentTaskId.value)
+        messages.value.push({
+          role: 'assistant',
+          content: 'Task cancelled by user.',
+          cancelled: true
+        })
+      } catch (error) {
+        console.error('Error cancelling task:', error)
+      } finally {
+        loading.value = false
+        currentTaskId.value = null
+      }
+    }
+
     const sendMessage = async () => {
       if (!userInput.value.trim() || loading.value) return
 
@@ -158,22 +198,38 @@ export default {
       scrollToBottom()
 
       try {
-        // 使用新的智能助手接口，一次调用即可获得卡片和文字回复
-        const response = await api.getDataCard(userMessage)
+        // Generate task ID
+        const taskId = 'task_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9)
+        currentTaskId.value = taskId
         
-        messages.value.push({
-          role: 'assistant',
-          content: response.text_response || '已为你展示相关数据。',
-          cards: response.cards || []
-        })
+        // Call smart assistant API
+        const response = await api.getDataCard(userMessage, taskId)
+        
+        if (!response.cancelled) {
+          messages.value.push({
+            role: 'assistant',
+            content: response.text_response || 'Here is the data you requested.',
+            cards: response.cards || []
+          })
+        }
       } catch (error) {
-        console.error('Error:', error)
-        messages.value.push({
-          role: 'assistant',
-          content: 'Sorry, an error occurred: ' + error.message
-        })
+        if (error.name === 'CanceledError') {
+          // Task was cancelled
+          messages.value.push({
+            role: 'assistant',
+            content: 'Task cancelled by user.',
+            cancelled: true
+          })
+        } else {
+          console.error('Error:', error)
+          messages.value.push({
+            role: 'assistant',
+            content: 'Sorry, an error occurred: ' + error.message
+          })
+        }
       } finally {
         loading.value = false
+        currentTaskId.value = null
         scrollToBottom()
       }
     }
@@ -186,12 +242,14 @@ export default {
       userInput,
       messages,
       loading,
+      currentTaskId,
       chatMessages,
       chatInput,
       formatMessage,
       getCardComponent,
       sendSuggestion,
       sendMessage,
+      stopGeneration,
       autoResize
     }
   }
@@ -307,6 +365,113 @@ export default {
   color: #e0e0e0;
 }
 
+/* Markdown 样式 */
+.message-content :deep(h1),
+.message-content :deep(h2),
+.message-content :deep(h3),
+.message-content :deep(h4),
+.message-content :deep(h5),
+.message-content :deep(h6) {
+  margin-top: 16px;
+  margin-bottom: 8px;
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.message-content :deep(h1) { font-size: 1.5em; }
+.message-content :deep(h2) { font-size: 1.3em; }
+.message-content :deep(h3) { font-size: 1.1em; }
+
+.message-content :deep(p) {
+  margin-bottom: 12px;
+}
+
+.message-content :deep(ul),
+.message-content :deep(ol) {
+  margin-bottom: 12px;
+  padding-left: 24px;
+}
+
+.message-content :deep(li) {
+  margin-bottom: 4px;
+}
+
+.message-content :deep(code) {
+  background: #2a2a2a;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: 'Courier New', monospace;
+  font-size: 0.9em;
+  color: #3b82f6;
+}
+
+.message-content :deep(pre) {
+  background: #2a2a2a;
+  border: 1px solid #3a3a3a;
+  border-radius: 8px;
+  padding: 12px;
+  overflow-x: auto;
+  margin-bottom: 12px;
+}
+
+.message-content :deep(pre code) {
+  background: none;
+  padding: 0;
+  border-radius: 0;
+  color: #e0e0e0;
+}
+
+.message-content :deep(strong) {
+  font-weight: 600;
+  color: #ffffff;
+}
+
+.message-content :deep(em) {
+  font-style: italic;
+  color: #aaaaaa;
+}
+
+.message-content :deep(a) {
+  color: #3b82f6;
+  text-decoration: none;
+}
+
+.message-content :deep(a:hover) {
+  text-decoration: underline;
+}
+
+.message-content :deep(blockquote) {
+  border-left: 3px solid #3b82f6;
+  padding-left: 12px;
+  margin: 12px 0;
+  color: #aaaaaa;
+  font-style: italic;
+}
+
+.message-content :deep(hr) {
+  border: none;
+  border-top: 1px solid #2a2a2a;
+  margin: 16px 0;
+}
+
+.message-content :deep(table) {
+  border-collapse: collapse;
+  margin-bottom: 12px;
+  width: 100%;
+}
+
+.message-content :deep(table th),
+.message-content :deep(table td) {
+  border: 1px solid #2a2a2a;
+  padding: 8px;
+  text-align: left;
+}
+
+.message-content :deep(table th) {
+  background: #2a2a2a;
+  font-weight: 600;
+}
+
 .message.user .message-content {
   background: #2563eb;
   border-color: #2563eb;
@@ -400,6 +565,23 @@ export default {
 .send-button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.stop-button {
+  padding: 12px 24px;
+  background: #dc2626;
+  color: white;
+  border: none;
+  border-radius: 12px;
+  font-size: 0.9375rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.2s;
+  min-width: 80px;
+}
+
+.stop-button:hover {
+  background: #b91c1c;
 }
 
 .loading-indicator {

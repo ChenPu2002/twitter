@@ -48,8 +48,16 @@ export const api = {
     return response.data
   },
 
-  async getDataCard(query) {
-    const response = await apiClient.post('/smart-data-card', { query })
+  async getDataCard(query, taskId = null) {
+    const response = await apiClient.post('/smart-data-card', { 
+      query,
+      task_id: taskId 
+    })
+    return response.data
+  },
+
+  async cancelTask(taskId) {
+    const response = await apiClient.post(`/cancel-task/${taskId}`)
     return response.data
   }
 }
