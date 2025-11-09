@@ -39,17 +39,8 @@ export const api = {
     return response.data
   },
 
-  async chat(messages, temperature = 0.7, maxTokens = 1000) {
-    const response = await apiClient.post('/chat', {
-      messages,
-      temperature,
-      max_tokens: maxTokens
-    })
-    return response.data
-  },
-
-  async getDataCard(query, taskId = null) {
-    const response = await apiClient.post('/smart-data-card', { 
+  async smartAssistant(query, taskId = null) {
+    const response = await apiClient.post('/smart-assistant', { 
       query,
       task_id: taskId 
     })

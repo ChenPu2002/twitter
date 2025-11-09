@@ -200,7 +200,7 @@ export default {
         currentTaskId.value = taskId
         
         // Call smart assistant API
-        const response = await api.getDataCard(userMessage, taskId)
+        const response = await api.smartAssistant(userMessage, taskId)
         
         // 处理后端返回的响应（包括取消的情况）
         messages.value.push({

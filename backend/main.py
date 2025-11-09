@@ -6,7 +6,6 @@ import pandas as pd
 from typing import Optional, List, Dict, Any
 import os
 from dotenv import load_dotenv
-import httpx
 import json
 import logging
 import asyncio
@@ -122,15 +121,6 @@ class ClaudeAgentService:
 
 # 初始化 Claude Agent Service
 claude_service = ClaudeAgentService()
-
-class ChatMessage(BaseModel):
-    role: str
-    content: str
-
-class ChatRequest(BaseModel):
-    messages: List[ChatMessage]
-    temperature: Optional[float] = 0.7
-    max_tokens: Optional[int] = 1000
 
 class DataCardRequest(BaseModel):
     query: str
@@ -463,11 +453,6 @@ Please answer the user's question. If you need to show data, include card recomm
         logger.error(f"Error in smart_assistant: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
-# 保留旧接口以兼容性
-@app.post("/api/smart-data-card")
-async def smart_data_card(request: DataCardRequest):
-    """旧接口，重定向到新的智能助手"""
-    return await smart_assistant(request)
 
 @app.post("/api/cancel-task/{task_id}")
 async def cancel_task(task_id: str):
@@ -482,54 +467,6 @@ async def cancel_task(task_id: str):
         logger.error(f"Error cancelling task: {str(e)}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.post("/api/chat")
-async def chat(request: ChatRequest):
-    """AI chat endpoint - 提供文字回复"""
-    try:
-        context = """Twitter Data Analysis Results:
-- Total Tweets: 73,996
-- Sentiment Distribution: Negative 30.5%, Positive 28.2%, Neutral 24.8%, Irrelevant 17.6%
-- 5 Clusters: Cluster 0 (10.0%) general gaming, Cluster 1 (1.9%) Johnson & Johnson related, Cluster 2 (3.0%) anticipation emotions, Cluster 3 (3.8%) positive experiences, Cluster 4 (72.4%) general social media
-- 5 LDA Topics: Gaming platforms, Streaming and entertainment, Company/product mentions, Tech companies, Multiplayer games
-- Key Findings: Gaming content dominates, sentiment distribution is relatively balanced, clusters and topics show clear associations with sentiments"""
-        
-        messages = [
-            {
-                "role": "system",
-                "content": f"You are a helpful data analysis assistant. You are analyzing Twitter data with the following context:\n\n{context}\n\nProvide clear, concise answers in English about the analysis results, clusters, topics, and sentiment patterns. Be professional and avoid excessive emojis."
-            }
-        ]
-        
-        for msg in request.messages:
-            messages.append({"role": msg.role, "content": msg.content})
-        
-        api_key = os.getenv('OPENROUTER_API_KEY')
-        if not api_key:
-            raise HTTPException(status_code=500, detail="OPENROUTER_API_KEY not configured")
-        
-        async with httpx.AsyncClient(timeout=120.0) as client:
-            response = await client.post(
-                "https://openrouter.ai/api/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                    "HTTP-Referer": "http://localhost:5173",
-                    "X-Title": "Twitter Data Analysis"
-                },
-                json={
-                    "model": os.getenv("OPENROUTER_MODEL", "anthropic/claude-3.5-haiku"),
-                    "messages": messages,
-                    "temperature": request.temperature,
-                    "max_tokens": request.max_tokens
-                }
-            )
-            
-            if response.status_code != 200:
-                raise HTTPException(status_code=response.status_code, detail=response.text)
-            
-            return response.json()
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
 
 if __name__ == "__main__":
     import uvicorn
