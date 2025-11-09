@@ -174,11 +174,8 @@ export default {
       
       try {
         await api.cancelTask(currentTaskId.value)
-        messages.value.push({
-          role: 'assistant',
-          content: 'Task cancelled by user.',
-          cancelled: true
-        })
+        // 不需要在这里添加消息，因为 sendMessage 中的 catch 会处理
+        // 或者后端返回的 cancelled response 会被处理
       } catch (error) {
         console.error('Error cancelling task:', error)
       } finally {
@@ -205,19 +202,19 @@ export default {
         // Call smart assistant API
         const response = await api.getDataCard(userMessage, taskId)
         
-        if (!response.cancelled) {
-          messages.value.push({
-            role: 'assistant',
-            content: response.text_response || 'Here is the data you requested.',
-            cards: response.cards || []
-          })
-        }
+        // 处理后端返回的响应（包括取消的情况）
+        messages.value.push({
+          role: 'assistant',
+          content: response.text_response || 'Here is the data you requested.',
+          cards: response.cards || [],
+          cancelled: response.cancelled || false
+        })
       } catch (error) {
-        if (error.name === 'CanceledError') {
-          // Task was cancelled
+        if (error.name === 'CanceledError' || error.code === 'ECONNABORTED') {
+          // 请求被中断，显示中断消息
           messages.value.push({
             role: 'assistant',
-            content: 'Task cancelled by user.',
+            content: '[Request interrupted by user]',
             cancelled: true
           })
         } else {

@@ -12,7 +12,7 @@ import logging
 import asyncio
 import uuid
 import re
-from claude_agent_sdk import query, ClaudeAgentOptions
+from claude_agent_sdk import query, ClaudeAgentOptions, ClaudeSDKClient
 
 load_dotenv()
 
@@ -36,42 +36,11 @@ def get_db_connection():
         database=os.getenv("DATABASE_NAME", "twitter_db")
     )
 
-class TaskQueue:
-    """任务队列管理器"""
-    def __init__(self):
-        self.tasks: Dict[str, asyncio.Task] = {}
-        self.cancelled_tasks: set = set()
-    
-    def add_task(self, task_id: str, task: asyncio.Task):
-        """添加任务到队列"""
-        self.tasks[task_id] = task
-    
-    def cancel_task(self, task_id: str) -> bool:
-        """取消指定任务"""
-        if task_id in self.tasks:
-            self.cancelled_tasks.add(task_id)
-            task = self.tasks[task_id]
-            if not task.done():
-                task.cancel()
-            return True
-        return False
-    
-    def is_cancelled(self, task_id: str) -> bool:
-        """检查任务是否被取消"""
-        return task_id in self.cancelled_tasks
-    
-    def cleanup_task(self, task_id: str):
-        """清理已完成的任务"""
-        if task_id in self.tasks:
-            del self.tasks[task_id]
-        if task_id in self.cancelled_tasks:
-            self.cancelled_tasks.remove(task_id)
-
 class ClaudeAgentService:
     """Claude Agent SDK Service"""
     
     def __init__(self):
-        self.task_queue = TaskQueue()
+        self.active_clients: Dict[str, ClaudeSDKClient] = {}
     
     async def execute_task(
         self,
@@ -101,20 +70,30 @@ class ClaudeAgentService:
             logger.info(f"Executing task {task_id} with allowed_tools: {tools}")
             
             response_text = ""
-            async for message in query(prompt=task_description, options=options):
-                # Check if task is cancelled
-                if task_id and self.task_queue.is_cancelled(task_id):
-                    logger.info(f"Task {task_id} was cancelled")
-                    raise asyncio.CancelledError("Task cancelled by user")
+            
+            async with ClaudeSDKClient(options=options) as client:
+                # Store client for potential interruption
+                if task_id:
+                    self.active_clients[task_id] = client
                 
-                # Process message
-                if hasattr(message, 'content'):
-                    if isinstance(message.content, str):
-                        response_text += message.content
-                    elif isinstance(message.content, list):
-                        for block in message.content:
-                            if hasattr(block, 'text'):
-                                response_text += block.text
+                try:
+                    # Start query
+                    await client.query(task_description)
+                    
+                    # Receive response
+                    async for message in client.receive_response():
+                        # Process message
+                        if hasattr(message, 'content'):
+                            if isinstance(message.content, str):
+                                response_text += message.content
+                            elif isinstance(message.content, list):
+                                for block in message.content:
+                                    if hasattr(block, 'text'):
+                                        response_text += block.text
+                finally:
+                    # Clean up client reference
+                    if task_id and task_id in self.active_clients:
+                        del self.active_clients[task_id]
             
             return {
                 "result": response_text.strip(),
@@ -127,9 +106,19 @@ class ClaudeAgentService:
         except Exception as e:
             logger.error(f"Error executing task: {str(e)}", exc_info=True)
             raise
-        finally:
-            if task_id:
-                self.task_queue.cleanup_task(task_id)
+    
+    async def cancel_task(self, task_id: str) -> bool:
+        """Cancel a running task by sending interrupt"""
+        if task_id in self.active_clients:
+            client = self.active_clients[task_id]
+            try:
+                await client.interrupt()
+                logger.info(f"Interrupt sent successfully for task {task_id}")
+                return True
+            except Exception as e:
+                logger.error(f"Error interrupting task {task_id}: {str(e)}")
+                return False
+        return False
 
 # 初始化 Claude Agent Service
 claude_service = ClaudeAgentService()
@@ -437,21 +426,15 @@ Please answer the user's question. If you need to show data, include card recomm
         
         logger.info(f"Processing smart assistant request: {user_query} (task_id: {task_id})")
         
-        # Create async task for Claude Agent SDK
-        async def execute_claude_task():
-            return await claude_service.execute_task(
+        # Execute Claude task directly
+        try:
+            result = await claude_service.execute_task(
                 task_description=full_prompt,
                 task_id=task_id,
                 tools=["read_file", "list_dir"],
                 model="sonnet"
             )
-        
-        # Create and register task
-        task = asyncio.create_task(execute_claude_task())
-        claude_service.task_queue.add_task(task_id, task)
-        
-        try:
-            result = await task
+            
             response_text = result.get("result", "").strip()
             logger.info(f"Claude response: {response_text}")
             
@@ -490,9 +473,9 @@ async def smart_data_card(request: DataCardRequest):
 async def cancel_task(task_id: str):
     """Cancel a running task"""
     try:
-        success = claude_service.task_queue.cancel_task(task_id)
+        success = await claude_service.cancel_task(task_id)
         if success:
-            return {"success": True, "message": f"Task {task_id} cancelled"}
+            return {"success": True, "message": f"Task {task_id} interrupt sent"}
         else:
             return {"success": False, "message": f"Task {task_id} not found or already completed"}
     except Exception as e:
